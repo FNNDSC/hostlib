@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "hostlib"
 dynamic = ["version"]
 description = "Run a program, stream its output, and keep the record: what a Python program stands on to run other programs"
-readme = "README.rst"
+readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "FNNDSC", email = "dev@babyMRI.org" }]
 requires-python = ">=3.11"
@@ -39,6 +39,8 @@ version = { attr = "hostlib.__version__" }
 [tool.ruff]
 target-version = "py311"
 line-length = 110
+# The README aligns the comments in its examples by hand; the formatter would undo that.
+extend-exclude = ["README.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
