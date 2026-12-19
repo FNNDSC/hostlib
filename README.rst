@@ -38,7 +38,8 @@ Every run returns a ``JobResult``. It is an *envelope*: a complete, self-describ
 ``returncode``      The exit status, or ``None`` if the program could not be started.
 ``stdout``          The complete standard output, decoded, last line included.
 ``stderr``          The complete standard error, read concurrently with stdout so neither can block the other.
-``errors``          Why a failed job failed, in words: ``"cannot run mri_convert: No such file or directory"``, ``"exit status 1"``, ``"timed out after 30s"``.
+``errors``          Why a failed job failed, in words: ``"cannot run mri_convert: No such file or directory"``, ``"exit status 1"``, ``"timed out after 30s"``, ``"cancelled"``.
+``timedOut``        ``True`` when the job ran out of time and was stopped. ``cancelled`` is ``True`` when it was stopped on request.
 ``hostlib``            Facts about where it ran: hostname, user, pid, platform, working directory.
 ``startedAt``       When it started, when it ended, and ``duration`` in seconds.
 ==================  ======================================================================
@@ -121,6 +122,28 @@ Background jobs
 
 The handle's output is read on background threads from the moment it starts, so a background job can never stall on a full pipe, and its sink receives output while it runs. ``handle.toRecord()`` is a ``JobStarted`` dataclass, pid, argv, start time and log locations, for a service that needs to answer "what is running?" to a client.
 
+Stopping a job
+--------------
+
+A shell command is rarely one process. ``sh -c "make | tee log"`` is three, and stopping the shell leaves the other two running, holding the job's output open. ``JobSpec(newSession=True)`` starts the program as the leader of its own session and process group, and stopping the job then stops the whole group.
+
+.. code-block:: python
+
+    handle = job_start(JobSpec(argv=["sh", "-c", command], newSession=True))
+
+    handle.terminate()      # time is up: the record is marked timedOut
+    handle.cancel()         # someone asked: the record is marked cancelled
+
+Both send SIGTERM, wait a grace period, send SIGKILL, and return the record. Neither waits without bound: if a process that left the group still holds the output open, the record is built from what was read and its ``errors`` say the output is incomplete. ``job_run`` stops a job the same way when ``spec.timeout`` elapses, and that timeout covers a program that exits but leaves a child writing. Without ``newSession`` the program runs in the caller's process group, as before, where a terminal's Ctrl-C reaches it directly; only the program itself is signalled.
+
+A job in a session of its own has no controlling terminal, so the terminal's Ctrl-C reaches the caller and not the job. ``job_run`` accounts for that: when an interrupt cuts its wait short it cancels the job, tells the sink, and then passes the interrupt on. On the command line the same thing is ``--new-session``:
+
+.. code-block:: console
+
+    $ hostlib run --new-session --timeout 3600 -- sh -c 'make 2>&1 | tee build.log'
+
+The timeout, Ctrl-C, and a SIGTERM sent to ``hostlib`` itself each stop the shell, ``make`` and ``tee`` together. The exit status is 124 for the timeout, 130 for Ctrl-C and 143 for SIGTERM.
+
 Facts
 -----
 
@@ -144,12 +167,12 @@ Substitution is the caller's business (any templating library that works per arg
 What hostlib is not
 -------------------
 
-It is not a shell: no pipes, redirection or globbing in ``argv``. A command that needs them is written explicitly as ``["sh", "-c", "..."]``, which makes the shell's involvement visible rather than implicit. It is not a scheduler, a queue or a retry loop; it runs one program and tells you what happened. It is not a replacement for ``subprocess``, which it uses underneath; it is the layer every program otherwise writes for itself on top of it.
+It is not a shell: no pipes, redirection or globbing in ``argv``. A command that needs them is written explicitly as ``["sh", "-c", "..."]``, which makes the shell's involvement visible rather than implicit; add ``newSession=True`` so that stopping the shell stops what it started. It is not a scheduler, a queue or a retry loop; it runs one program and tells you what happened. It is not a replacement for ``subprocess``, which it uses underneath; it is the layer every program otherwise writes for itself on top of it.
 
 The command
 -----------
 
-``hostlib run -- <program> [args...]`` runs a program through the library, streams its output, and exits with its status; ``--json`` prints the record. ``hostlib facts`` prints the host's facts. ``hostlib demo`` runs the batch above. All three exist to try the library from a terminal.
+``hostlib run -- <program> [args...]`` runs a program through the library, streams its output, and exits with its status; ``--json`` prints the record, ``--timeout`` bounds the run, and ``--new-session`` makes a stop reach everything the program started. ``hostlib facts`` prints the host's facts. ``hostlib demo`` runs the batch above. All three exist to try the library from a terminal.
 
 Install
 -------

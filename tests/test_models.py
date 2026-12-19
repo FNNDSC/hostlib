@@ -10,7 +10,7 @@ from hostlib.models import HostFacts, JobLogs, JobResult, JobSpec, JobStarted, P
 def test_jobSpec_defaults() -> None:
     spec: JobSpec = JobSpec(["echo", "hi"])
     assert spec.cwd is None and spec.env is None and spec.stdin is None and spec.timeout is None
-    assert spec.encoding == "utf-8"
+    assert spec.encoding == "utf-8" and spec.newSession is False
 
 
 def test_jobResult_failed_hasNoExitStatus() -> None:
@@ -26,6 +26,7 @@ def test_jobResult_toJson_roundTrips() -> None:
     result: JobResult = JobResult(True, ["true"], 0, "", "", [], facts, "a", "b", 0.5, "/w", 99)
     data: dict = json.loads(result.toJson())
     assert data["status"] is True and data["host"]["hostname"] == "box" and data["pid"] == 99
+    assert data["timedOut"] is False and data["cancelled"] is False
     assert JobResult(**{**data, "host": HostFacts(**data["host"])}) == result
 
 
