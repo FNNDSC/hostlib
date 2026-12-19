@@ -38,7 +38,8 @@ Every run returns a ``JobResult``. It is an *envelope*: a complete, self-describ
 ``returncode``      The exit status, or ``None`` if the program could not be started.
 ``stdout``          The complete standard output, decoded, last line included.
 ``stderr``          The complete standard error, read concurrently with stdout so neither can block the other.
-``errors``          Why a failed job failed, in words: ``"cannot run mri_convert: No such file or directory"``, ``"exit status 1"``, ``"timed out after 30s"``.
+``errors``          Why a failed job failed, in words: ``"cannot run mri_convert: No such file or directory"``, ``"exit status 1"``, ``"timed out after 30s"``, ``"cancelled"``.
+``timedOut``        ``True`` when the job ran out of time and was stopped. ``cancelled`` is ``True`` when it was stopped on request.
 ``hostlib``            Facts about where it ran: hostname, user, pid, platform, working directory.
 ``startedAt``       When it started, when it ended, and ``duration`` in seconds.
 ==================  ======================================================================
@@ -166,12 +167,12 @@ Substitution is the caller's business (any templating library that works per arg
 What hostlib is not
 -------------------
 
-It is not a shell: no pipes, redirection or globbing in ``argv``. A command that needs them is written explicitly as ``["sh", "-c", "..."]``, which makes the shell's involvement visible rather than implicit. It is not a scheduler, a queue or a retry loop; it runs one program and tells you what happened. It is not a replacement for ``subprocess``, which it uses underneath; it is the layer every program otherwise writes for itself on top of it.
+It is not a shell: no pipes, redirection or globbing in ``argv``. A command that needs them is written explicitly as ``["sh", "-c", "..."]``, which makes the shell's involvement visible rather than implicit; add ``newSession=True`` so that stopping the shell stops what it started. It is not a scheduler, a queue or a retry loop; it runs one program and tells you what happened. It is not a replacement for ``subprocess``, which it uses underneath; it is the layer every program otherwise writes for itself on top of it.
 
 The command
 -----------
 
-``hostlib run -- <program> [args...]`` runs a program through the library, streams its output, and exits with its status; ``--json`` prints the record. ``hostlib facts`` prints the host's facts. ``hostlib demo`` runs the batch above. All three exist to try the library from a terminal.
+``hostlib run -- <program> [args...]`` runs a program through the library, streams its output, and exits with its status; ``--json`` prints the record, ``--timeout`` bounds the run, and ``--new-session`` makes a stop reach everything the program started. ``hostlib facts`` prints the host's facts. ``hostlib demo`` runs the batch above. All three exist to try the library from a terminal.
 
 Install
 -------

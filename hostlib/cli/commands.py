@@ -8,11 +8,13 @@ Key components:
     - synopsis, manual_build: the manual
     - parser_build: the parser, with ``run`` and ``facts`` subcommands
     - run_command, facts_command: the subcommands
+    - session_run: a run in a session of its own, stopped whole on Ctrl-C or SIGTERM
     - main: the entry point, honouring an explicit ``argv``
 
 Typical usage:
     hostlib run -- ls -l /tmp
     hostlib run --log /out/job --json -- mri_convert in.dcm out.nii.gz
+    hostlib run --new-session --timeout 60 -- sh -c 'make | tee log'
     hostlib facts --json
 
 Dependencies:
@@ -112,7 +114,9 @@ DESCRIPTION: str = """
         Everything after ``--`` is the program and its arguments, exactly as
         given: no shell is involved, so a quoted argument with a space stays
         one argument and nothing is expanded. A command that needs a shell is
-        written as one: ``hostlib run -- sh -c 'ls | wc -l'``.
+        written as one: ``hostlib run -- sh -c 'ls | wc -l'``. A shell starts
+        other processes, and stopping the shell does not stop them; add
+        --new-session when the run may be stopped before it ends.
 """
 
 ARGS: str = """
@@ -255,6 +259,11 @@ EXAMPLES: str = """
 
         hostlib run -- sh -c 'ls /in | wc -l'
 
+    A pipeline that a timeout, Ctrl-C or SIGTERM stops whole, shell and all:
+
+        hostlib run --new-session --timeout 3600                                \\
+            -- sh -c 'make 2>&1 | tee build.log'
+
     What this host is:
 
         hostlib facts --json
@@ -293,6 +302,7 @@ def synopsis(shortOnly: bool = False) -> str:
     BRIEF EXAMPLE
 
         hostlib run --log /out/job --json -- mri_convert in.dcm out.nii.gz
+    hostlib run --new-session --timeout 60 -- sh -c 'make | tee log'
     """
     )
     if shortOnly:
