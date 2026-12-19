@@ -187,6 +187,7 @@ RECORD_HELP: str = """
             cwd           the working directory it ran in
             pid           the process id
             timedOut      true if --timeout terminated it
+            cancelled     true if it was stopped on request; never from this command
 
         status is never inferred from the output text.
 """

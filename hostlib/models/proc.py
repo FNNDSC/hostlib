@@ -34,6 +34,10 @@ class JobSpec:
         timeout: seconds ``job_run`` waits before terminating the program; ``None``
             waits forever.
         encoding: how the program's output bytes are decoded.
+        newSession: start the program as the leader of a new session and process
+            group, so that stopping the job stops everything the program started
+            and not only the program itself. False runs it in the caller's group,
+            where a terminal's Ctrl-C reaches it as well.
 
     Example:
         >>> JobSpec(["echo", "hi"]).argv
@@ -46,6 +50,7 @@ class JobSpec:
     stdin: str | None = None
     timeout: float | None = None
     encoding: str = "utf-8"
+    newSession: bool = False
 
 
 @dataclass
@@ -85,6 +90,7 @@ class JobResult:
         cwd: the working directory it ran in.
         pid: the process id; ``None`` when the program never started.
         timedOut: True when ``timeout`` elapsed and the program was terminated.
+        cancelled: True when the program was stopped on request, before it ended.
 
     Example:
         >>> JobResult.failed(["x"], ["cannot run x"]).status
@@ -104,6 +110,7 @@ class JobResult:
     cwd: str
     pid: int | None
     timedOut: bool = False
+    cancelled: bool = False
 
     @classmethod
     def failed(

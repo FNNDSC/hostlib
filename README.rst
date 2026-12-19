@@ -121,6 +121,20 @@ Background jobs
 
 The handle's output is read on background threads from the moment it starts, so a background job can never stall on a full pipe, and its sink receives output while it runs. ``handle.toRecord()`` is a ``JobStarted`` dataclass, pid, argv, start time and log locations, for a service that needs to answer "what is running?" to a client.
 
+Stopping a job
+--------------
+
+A shell command is rarely one process. ``sh -c "make | tee log"`` is three, and stopping the shell leaves the other two running, holding the job's output open. ``JobSpec(newSession=True)`` starts the program as the leader of its own session and process group, and stopping the job then stops the whole group.
+
+.. code-block:: python
+
+    handle = job_start(JobSpec(argv=["sh", "-c", command], newSession=True))
+
+    handle.terminate()      # time is up: the record is marked timedOut
+    handle.cancel()         # someone asked: the record is marked cancelled
+
+Both send SIGTERM, wait a grace period, send SIGKILL, and return the record. Neither waits without bound: if a process that left the group still holds the output open, the record is built from what was read and its ``errors`` say the output is incomplete. ``job_run`` stops a job the same way when ``spec.timeout`` elapses, and that timeout covers a program that exits but leaves a child writing. Without ``newSession`` the program runs in the caller's process group, as before, where a terminal's Ctrl-C reaches it directly; only the program itself is signalled.
+
 Facts
 -----
 

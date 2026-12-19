@@ -122,6 +122,20 @@ def test_run_timeoutTerminates() -> None:
     assert result.stdout == "go\n"
 
 
+def test_run_timeout_coversChildLeftHoldingOutput() -> None:
+    code: str = (
+        "import subprocess, sys\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print('parent done', flush=True)\n"
+    )
+    started: float = time.monotonic()
+    result: JobResult = job_run(python_spec(code, timeout=0.5, newSession=True))
+    assert time.monotonic() - started < 6
+    assert result.timedOut is True and result.status is False and result.returncode == 0
+    assert result.errors == ["timed out after 0.5s"]
+    assert result.stdout == "parent done\n"
+
+
 def test_run_streamsToSinkWhileRunning() -> None:
     arrivals: list[tuple[float, str]] = []
 

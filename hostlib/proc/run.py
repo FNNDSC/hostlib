@@ -36,7 +36,10 @@ def job_run(spec: JobSpec, sink: JobSink | None = None) -> JobResult:
     Returns:
         The record. A program that cannot be started is a failed record with no exit
         status; a program that outlives ``spec.timeout`` is terminated and its record
-        marked ``timedOut``.
+        marked ``timedOut``. So is one that exits within it but leaves a child holding
+        its output open past it: under ``spec.newSession`` that child is stopped with
+        the rest of the job's group, and without it the record says the output is
+        incomplete.
 
     Example:
         >>> job_run(JobSpec(["printf", "hi"])).stdout
