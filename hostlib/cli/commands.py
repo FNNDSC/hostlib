@@ -24,7 +24,9 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import signal
 import sys
+import threading
 from collections.abc import Sequence
 
 from hostlib import __version__
@@ -37,13 +39,13 @@ from hostlib.proc.run import job_run
 from hostlib.sink.console import ConsoleSink
 from hostlib.sink.file import FileSink
 from hostlib.sink.jsonl import JsonSink
-from hostlib.sink.null import NullSink
-from hostlib.sink.protocol import JobSink
+from hostlib.sink.protocol import JobSink, SinkBase
 from hostlib.sink.tee import TeeSink
 
 EXIT_CANNOT_RUN: int = 127
 EXIT_TIMED_OUT: int = 124
 EXIT_USAGE: int = 2
+EXIT_SIGNAL_BASE: int = 128
 
 BANNER_TITLE: str = "hostlib: run, stream, record"
 
@@ -83,7 +85,8 @@ BANNER_TEXT: str = """
 
 SYNOPSIS_CLI: str = """
         hostlib run                                                             \\
-            [--cwd <dir>] [--timeout <seconds>] [--env <NAME=VALUE> ...]        \\
+            [--cwd <dir>] [--timeout <seconds>] [--new-session]                 \\
+            [--env <NAME=VALUE> ...]                                            \\
             [--stdin <text>] [--log <prefix>] [--jsonl <file>] [--quiet] [--json]  \\
             -- <program> [<arg> ...]
 
@@ -121,6 +124,15 @@ ARGS: str = """
         --timeout <seconds>
         Terminate the program if it is still running after <seconds>. The
         record is marked timedOut and the exit status is 124.
+
+        --new-session
+        Start the program as the leader of a session and process group of
+        its own, and stop that whole group when the program is stopped: on
+        --timeout, on Ctrl-C, or when this command receives SIGTERM. Use it
+        for a shell command line, where the shell starts other processes
+        that would otherwise outlive it. The program has no controlling
+        terminal, so the terminal's Ctrl-C reaches this command only, which
+        passes it on as SIGTERM, then SIGKILL two seconds later.
 
         --env <NAME=VALUE>
         Set a variable in the program's environment, on top of this one.
@@ -187,7 +199,7 @@ RECORD_HELP: str = """
             cwd           the working directory it ran in
             pid           the process id
             timedOut      true if --timeout terminated it
-            cancelled     true if it was stopped on request; never from this command
+            cancelled     true if --new-session stopped it on Ctrl-C or SIGTERM
 
         status is never inferred from the output text.
 """
@@ -216,8 +228,10 @@ EXIT_HELP: str = """
 
         ``hostlib run`` exits with the program's exit status; 127 when the
         program could not be started; 124 when it timed out; 2 on a usage
-        error. ``hostlib facts`` exits 0; ``hostlib demo`` exits 1, because
-        one of its jobs is meant to fail.
+        error. Under --new-session it exits 130 when stopped by Ctrl-C and
+        143 when stopped by SIGTERM, as a shell reports those signals.
+        ``hostlib facts`` exits 0; ``hostlib demo`` exits 1, because one of
+        its jobs is meant to fail.
 """
 
 EXAMPLES: str = """
@@ -313,6 +327,12 @@ def parser_build() -> argparse.ArgumentParser:
     run: argparse.ArgumentParser = commands.add_parser("run", help="run a program through the library")
     run.add_argument("--cwd", default=None, help="working directory for the program")
     run.add_argument("--timeout", type=float, default=None, help="seconds before the program is terminated")
+    run.add_argument(
+        "--new-session",
+        dest="newSession",
+        action="store_true",
+        help="run the program in its own process group and stop the whole group with it",
+    )
     run.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="set a variable")
     run.add_argument("--stdin", default=None, help="text written to the program's standard input")
     run.add_argument("--log", default=None, metavar="PREFIX", help="write the record live as four files")
@@ -344,29 +364,93 @@ def environment_parse(pairs: list[str]) -> dict[str, str]:
     return env
 
 
-def sink_build(args: argparse.Namespace) -> JobSink:
-    """The sink the ``run`` arguments ask for."""
-    sinks: list[JobSink] = []
+class StopSignal(Exception):
+    """SIGTERM arrived while a job in a session of its own was running.
+
+    Attributes:
+        signalNumber: the signal received.
+    """
+
+    def __init__(self, signalNumber: int) -> None:
+        super().__init__(f"signal {signalNumber}")
+        self.signalNumber: int = signalNumber
+
+
+class RecordSink(SinkBase):
+    """Keep the record a job ended with, for a run that an interrupt cuts short.
+
+    Attributes:
+        result: the record, once the job has ended.
+    """
+
+    def __init__(self) -> None:
+        self.result: JobResult | None = None
+
+    def ended(self, result: JobResult) -> None:
+        """The job has ended."""
+        self.result = result
+
+
+def sink_build(args: argparse.Namespace, record: RecordSink) -> JobSink:
+    """The sink the ``run`` arguments ask for, with ``record`` listening beside it."""
+    sinks: list[JobSink] = [record]
     if not args.quiet:
         sinks.append(ConsoleSink())
     if args.log:
         sinks.append(FileSink(args.log))
     if args.jsonl:
         sinks.append(JsonSink(args.jsonl))
-    if not sinks:
-        return NullSink()
-    if len(sinks) == 1:
-        return sinks[0]
     return TeeSink(*sinks)
 
 
-def exit_forResult(result: JobResult) -> int:
-    """The exit status ``hostlib run`` reports for a record."""
+def exit_forResult(result: JobResult, signalNumber: int | None = None) -> int:
+    """The exit status ``hostlib run`` reports for a record.
+
+    Args:
+        result: the record.
+        signalNumber: the signal that stopped this command's job, if one did.
+    """
     if result.returncode is None:
         return EXIT_CANNOT_RUN
     if result.timedOut:
         return EXIT_TIMED_OUT
+    if result.cancelled and signalNumber is not None:
+        return EXIT_SIGNAL_BASE + signalNumber
     return result.returncode
+
+
+def stop_raise(signalNumber: int, frame: object) -> None:
+    """Signal handler: turn SIGTERM into an exception the running job can be stopped on."""
+    raise StopSignal(signalNumber)
+
+
+def session_run(spec: JobSpec, sink: JobSink, record: RecordSink) -> tuple[JobResult, int | None]:
+    """Run a job that leads its own session, stopping it if this command is stopped.
+
+    ``job_run`` cancels such a job before passing an interrupt on, and its sink has
+    by then been told, so the record of the cancelled run is in ``record``.
+
+    Args:
+        spec: what to run; ``spec.newSession`` is set.
+        sink: where its output goes; ``record`` is one of its listeners.
+        record: keeps the record the job ends with.
+
+    Returns:
+        The record, and the signal that stopped the job or ``None``.
+    """
+    inMainThread: bool = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, stop_raise) if inMainThread else None
+    try:
+        return job_run(spec, sink=sink), None
+    except KeyboardInterrupt:
+        stopped: int = signal.SIGINT
+    except StopSignal as stop:
+        stopped = stop.signalNumber
+    finally:
+        if inMainThread:
+            signal.signal(signal.SIGTERM, previous)
+    assert record.result is not None
+    return record.result, stopped
 
 
 def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -380,13 +464,26 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         env: dict[str, str] = environment_parse(args.env)
     except ValueError as err:
         parser.error(str(err))
-    spec: JobSpec = JobSpec(argv=argv, cwd=args.cwd, env=env or None, stdin=args.stdin, timeout=args.timeout)
-    result: JobResult = job_run(spec, sink=sink_build(args))
+    spec: JobSpec = JobSpec(
+        argv=argv,
+        cwd=args.cwd,
+        env=env or None,
+        stdin=args.stdin,
+        timeout=args.timeout,
+        newSession=args.newSession,
+    )
+    record: RecordSink = RecordSink()
+    sink: JobSink = sink_build(args, record)
+    stopped: int | None = None
+    if spec.newSession:
+        result, stopped = session_run(spec, sink, record)
+    else:
+        result = job_run(spec, sink=sink)
     if args.json:
         print(result.toJson())
-    elif result.returncode is None or result.timedOut:
+    elif result.returncode is None or result.timedOut or result.cancelled:
         print("; ".join(result.errors), file=sys.stderr)
-    return exit_forResult(result)
+    return exit_forResult(result, stopped)
 
 
 def facts_command(args: argparse.Namespace) -> int:

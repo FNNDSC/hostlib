@@ -3,7 +3,8 @@
 ``job_run`` is ``job_start`` followed by a wait, with the two ways a run can fail
 before or without an exit status, a program that cannot start and a timeout, turned
 into failed records rather than exceptions. It never raises for anything the program
-does.
+does; an interrupt of the caller itself is passed on, after the job is stopped if
+it runs in a session of its own.
 
 Key components:
     - job_run: start, stream, wait, record
@@ -41,6 +42,11 @@ def job_run(spec: JobSpec, sink: JobSink | None = None) -> JobResult:
         the rest of the job's group, and without it the record says the output is
         incomplete.
 
+    Raises:
+        BaseException: whatever interrupts the wait, a ``KeyboardInterrupt`` above
+            all, is passed on. Under ``spec.newSession`` the job is cancelled
+            first, its sink told, so the interrupt leaves nothing running.
+
     Example:
         >>> job_run(JobSpec(["printf", "hi"])).stdout
         'hi'
@@ -56,7 +62,14 @@ def job_run(spec: JobSpec, sink: JobSink | None = None) -> JobResult:
         return JobResult.failed(
             list(spec.argv), [f"cannot run {spec.argv[0]}: {reason}"], facts(cwd), startedAt, cwd
         )
-    result: JobResult | None = handle.wait(spec.timeout)
+    try:
+        result: JobResult | None = handle.wait(spec.timeout)
+    except BaseException:
+        # A terminal's Ctrl-C does not reach a job in a session of its own, so an
+        # interrupted caller would leave the whole group running with no owner.
+        if spec.newSession:
+            handle.cancel()
+        raise
     if result is None:
         result = handle.terminate()
     return result

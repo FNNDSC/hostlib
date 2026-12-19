@@ -135,6 +135,14 @@ A shell command is rarely one process. ``sh -c "make | tee log"`` is three, and 
 
 Both send SIGTERM, wait a grace period, send SIGKILL, and return the record. Neither waits without bound: if a process that left the group still holds the output open, the record is built from what was read and its ``errors`` say the output is incomplete. ``job_run`` stops a job the same way when ``spec.timeout`` elapses, and that timeout covers a program that exits but leaves a child writing. Without ``newSession`` the program runs in the caller's process group, as before, where a terminal's Ctrl-C reaches it directly; only the program itself is signalled.
 
+A job in a session of its own has no controlling terminal, so the terminal's Ctrl-C reaches the caller and not the job. ``job_run`` accounts for that: when an interrupt cuts its wait short it cancels the job, tells the sink, and then passes the interrupt on. On the command line the same thing is ``--new-session``:
+
+.. code-block:: console
+
+    $ hostlib run --new-session --timeout 3600 -- sh -c 'make 2>&1 | tee build.log'
+
+The timeout, Ctrl-C, and a SIGTERM sent to ``hostlib`` itself each stop the shell, ``make`` and ``tee`` together. The exit status is 124 for the timeout, 130 for Ctrl-C and 143 for SIGTERM.
+
 Facts
 -----
 

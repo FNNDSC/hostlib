@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import io
 import os
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from hostlib import JobResult, JobSpec, job_run
 from hostlib.sink import ConsoleSink, FileSink, SinkBase, TeeSink
@@ -134,6 +138,27 @@ def test_run_timeout_coversChildLeftHoldingOutput() -> None:
     assert result.timedOut is True and result.status is False and result.returncode == 0
     assert result.errors == ["timed out after 0.5s"]
     assert result.stdout == "parent done\n"
+
+
+def test_run_interrupt_newSession_cancelsTheJobThenPassesTheInterruptOn() -> None:
+    ended: list[JobResult] = []
+
+    class Keep(SinkBase):
+        def ended(self, result: JobResult) -> None:
+            ended.append(result)
+
+    timer: threading.Timer = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT))
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            job_run(
+                python_spec("import time; print('up', flush=True); time.sleep(30)", newSession=True),
+                sink=Keep(),
+            )
+    finally:
+        timer.cancel()
+    assert len(ended) == 1
+    assert ended[0].cancelled is True and ended[0].errors == ["cancelled"] and ended[0].stdout == "up\n"
 
 
 def test_run_streamsToSinkWhileRunning() -> None:
